@@ -135,7 +135,7 @@ extension Lint.CLI {
                 _ = try Terminal.Stream.stderr.write(bytes(of: text))
             } catch {}
         #else
-            do throws(Microsoft.Windows.`32`.Kernel.IO.Write.Error) {
+            do throws(Microsoft.Windows32.Kernel.IO.Write.Error) {
                 _ = try Terminal.Stream.stderr.write(bytes(of: text))
             } catch {}
         #endif
@@ -156,9 +156,9 @@ extension Lint.CLI {
                 result = nil
             }
         #else
-            do throws(Microsoft.Windows.`32`.Kernel.Directory.Working.Error) {
+            do throws(Microsoft.Windows32.Kernel.Directory.Working.Error) {
                 result = Swift.String(
-                    decoding: try Microsoft.Windows.`32`.Kernel.Directory.Working.get(),
+                    decoding: try Microsoft.Windows32.Kernel.Directory.Working.get(),
                     as: UTF16.self
                 )
             } catch {
