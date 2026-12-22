@@ -1,0 +1,340 @@
+import Command
+import Environment
+import File_System
+import Kernel
+import Linter
+import Linter_Reporter_SARIF
+import Linter_Reporter_Structured
+import Linter_Reporter_Text
+import Terminal
+
+#if os(Windows)
+    import Microsoft_Windows_32_Kernel_Directory
+    import Microsoft_Windows_32_Kernel_Terminal
+#endif
+
+extension Lint {
+    @main
+    struct CLI: Command.`Protocol` {
+        var paths: [Swift.String] = []
+
+        var format: Lint.Reporter.Format = .text
+
+        var linter: Swift.String?
+
+        var localRunner: Swift.String?
+
+        var policy: Lint.Run.Policy = .advisory
+    }
+}
+
+extension Lint.CLI {
+    static func main() async {
+        await Command.main(Lint.CLI.self, initial: Lint.CLI())
+    }
+}
+
+extension Lint.CLI {
+    static let configuration = Command.Configuration(
+        name: "swift-linter",
+        abstract: "SwiftSyntax-based AST linter for the swift-molecules ecosystem.",
+        discussion: """
+            Augments SwiftLint by hosting AST-shaped rules whose predicate cannot \
+            be expressed as a regex on source text. The engine ships rule-pack-\
+            agnostic — without an explicit configuration, zero rules fire.
+
+            Three consumer shapes are detected at the package root, in priority \
+            order: (1) a single-file `Lint.swift` with a `// swift-linter-tools-\
+            version:` magic-comment header (Shape γ — recommended; declares \
+            SwiftPM deps + rule activations in one file), (2) a `Lint/` nested \
+            SwiftPM package (the prior recommended shape; consumers wire engine \
+            + rule packs in its `Package.swift`), or (3) a legacy single-file \
+            `Lint.swift` declaring `let manifest: Lint.Manifest` (inert post-\
+            Phase-B.1 decouple). When none is present, the CLI runs with the \
+            empty default Configuration.
+            """
+    )
+
+    static var schema: Command.Schema.Definition<Self> {
+        Command.Schema.Definition<Self> {
+            Command.Positional.Many(
+                \.paths,
+                name: "paths",
+                help: .init(
+                    abstract: "Paths to lint (files or directories). Defaults to current directory.",
+                    defaults: "."
+                )
+            )
+            Command.Option(
+                \.format,
+                name: .long(.literal("format")),
+                help: .init(
+                    abstract: "Output format. Choices: text, sarif, or structured.",
+                    defaults: "text"
+                ),
+                transform: Lint.CLI.choice
+            )
+            Command.Option(
+                \.linter,
+                name: .long(.literal("lint-swift-path")),
+                help: .init(abstract: "Path to Lint.swift. Defaults to <path>/Lint.swift if present.")
+            )
+            Command.Option(
+                \.localRunner,
+                name: .long(.literal("local-runner")),
+                help: .init(
+                    abstract:
+                        "Run a workspace-built rule runner; reject configurations that require package evaluation."
+                )
+            )
+            Command.Option(
+                \.policy,
+                name: .long(.literal("exit-policy")),
+                help: .init(
+                    abstract: """
+                        Exit policy. Choices: advisory (exit 0 always), strict (exit non-zero when any \
+                        finding has severity:error). The legacy --strict option is honored.
+                        """,
+                    defaults: "advisory"
+                ),
+                transform: Lint.CLI.choice
+            )
+            Command.Option(
+                \.policy,
+                name: .long(.literal("strict")),
+                visibility: .hidden,
+                transform: Lint.CLI.choice
+            )
+        }
+    }
+
+    fileprivate static func choice<Choice: Swift.RawRepresentable<Swift.String>>(
+        _ text: Swift.String
+    ) throws(Command.Error) -> Choice {
+        guard let value = Choice(rawValue: text) else {
+            throw .validationFailed(reason: "invalid value '\(text)'")
+        }
+        return value
+    }
+}
+
+extension Lint.CLI {
+    #if !os(Windows)
+        fileprivate static func bytes(of text: Swift.String) -> [Byte] {
+            [Byte](utf8: text)
+        }
+    #else
+        fileprivate static func bytes(of text: Swift.String) -> [Swift.UInt8] {
+            Swift.Array(text.utf8)
+        }
+    #endif
+
+    fileprivate static func writeError(_ text: Swift.String) {
+        #if !os(Windows)
+            do throws(ISO.`9945`.Kernel.IO.Write.Error) {
+                _ = try Terminal.Stream.stderr.write(bytes(of: text))
+            } catch {}
+        #else
+            do throws(Microsoft.Windows.`32`.Kernel.IO.Write.Error) {
+                _ = try Terminal.Stream.stderr.write(bytes(of: text))
+            } catch {}
+        #endif
+    }
+
+    fileprivate static func currentWorkingDirectory() -> Swift.String? {
+        let result: Swift.String?
+        #if !os(Windows)
+            do throws(ISO.`9945`.Kernel.Directory.Working.Error) {
+                result = try Kernel.Directory.Working.current {
+                    (span: Swift.Span<UInt8>) -> Swift.String in
+                    var bytes: [UInt8] = []
+                    bytes.reserveCapacity(span.count)
+                    for index in span.indices { bytes.append(span[index]) }
+                    return Swift.String(decoding: bytes, as: UTF8.self)
+                }
+            } catch {
+                result = nil
+            }
+        #else
+            do throws(Microsoft.Windows.`32`.Kernel.Directory.Working.Error) {
+                result = Swift.String(
+                    decoding: try Microsoft.Windows.`32`.Kernel.Directory.Working.get(),
+                    as: UTF16.self
+                )
+            } catch {
+                result = nil
+            }
+        #endif
+        return result
+    }
+}
+
+extension Lint.CLI {
+
+    mutating func run() async throws(Command.Error) {
+
+        if paths.isEmpty {
+            paths = ["."]
+        }
+
+        let consumerRootString: Swift.String = Lint.File.Single.canonicalize(
+            consumerRoot: paths.first ?? ".",
+            currentWorkingDirectory: { Lint.CLI.currentWorkingDirectory() }
+        )
+
+        let consumerRoot: File_System::File.Path
+        do throws(Path::Path.Error) {
+            consumerRoot = try File_System::File.Path(consumerRootString)
+        } catch {
+            Lint.CLI.writeError("[swift-linter] error: invalid consumer root: \(error)\n")
+            throw .exit(code: Command.Exit.failure.code)
+        }
+
+        if localRunner != nil && linter != nil {
+            Lint.CLI.writeError(
+                "[swift-linter] error: --local-runner reads Lint.swift at the consumer root and cannot be combined with --lint-swift-path.\n"
+            )
+            throw .exit(code: Command.Exit.usage.code)
+        }
+
+        do throws(Kernel.Environment.Error) {
+            try Environment.write(
+                Lint.Reporter.Format.Channel.variable,
+                to: Lint.Reporter.Format.Channel.value(format)
+            )
+            if policy != .advisory {
+                try Environment.write(Lint.Run.Policy.Channel.variable, to: policy.token)
+            }
+        } catch {
+            Lint.CLI.writeError("[swift-linter] error: cannot configure process: \(error)\n")
+            throw .exit(code: Command.Exit.failure.code)
+        }
+
+        if Lint.File.Single.Detection.detect(at: consumerRoot) != nil {
+
+            let runNonce: Swift.String = Swift.String(
+                UInt64.random(in: UInt64.min...UInt64.max),
+                radix: 16
+            )
+            let dispatchedExitCode: Swift.Int32
+            do throws(Lint.File.Single.Error) {
+                dispatchedExitCode = try Lint.File.Single.dispatch(
+                    at: consumerRoot,
+                    arguments: paths,
+                    nonce: runNonce,
+                    localRunner: localRunner
+                )
+            } catch {
+                Lint.CLI.writeError(
+                    "[swift-linter] error: single-file dispatch failed: \(error)\n"
+                )
+                throw .exit(code: Command.Exit.failure.code)
+            }
+            if dispatchedExitCode != 0 {
+                throw .exit(code: dispatchedExitCode)
+            }
+            return
+        }
+
+        if localRunner != nil {
+            Lint.CLI.writeError(
+                "[swift-linter] error: --local-runner requires a Lint.swift with a swift-linter-tools-version header and a supported bundle selection.\n"
+            )
+            throw .exit(code: Command.Exit.usage.code)
+        }
+
+        if let dispatchedExitCode = Lint.Driver.dispatch.nested(
+            at: consumerRoot,
+            arguments: paths,
+            onDispatchError: { description in
+                Lint.CLI.writeError(
+                    "[swift-linter] error: nested-package dispatch failed: \(description)\n"
+                )
+            }
+        ) {
+            if dispatchedExitCode != 0 {
+                throw .exit(code: dispatchedExitCode)
+            }
+            return
+        }
+
+        let configuration: Lint.Configuration = try resolveConfiguration(consumerRoot: consumerRoot)
+
+        let typedPaths: [File_System::File.Path]
+        do throws(Path::Path.Error) {
+            typedPaths = try paths.map {
+                (raw: Swift.String) throws(Path::Path.Error) in
+                try File_System::File.Path(raw)
+            }
+        } catch {
+            Lint.CLI.writeError("[swift-linter] error: invalid source path: \(error)\n")
+            throw .exit(code: Command.Exit.failure.code)
+        }
+        let outcome: Lint.Run.Outcome
+        do throws(Lint.Run.Error) {
+            outcome = try Lint.Run.run(
+                paths: typedPaths,
+                capturing: .all,
+                configuration: configuration
+            )
+        } catch {
+            Lint.CLI.writeError("[swift-linter] error: source measurement failed: \(error)\n")
+            throw .exit(code: Command.Exit.failure.code)
+        }
+        switch format {
+        case .structured:
+            Lint.Reporter.Text.emit(
+                text: Lint.Reporter.Structured.report(for: outcome) + "\n",
+                to: Terminal.Stream.stdout.write
+            )
+
+        case .text, .sarif:
+            emit(outcome.findings)
+        }
+        Lint.Reporter.Text.emit(
+            summaryFor: consumerRoot.components.last?.string ?? ".",
+            activeRules: Cardinal(UInt(configuration.rules.effective.entries.count)),
+            excludedRules: Cardinal(UInt(configuration.rules.effective.disabled.count)),
+            filesLinted: Cardinal(UInt(outcome.files.count)),
+            violations: Cardinal(UInt(outcome.violations.count)),
+            findings: Cardinal(UInt(outcome.findings.count)),
+            to: Terminal.Stream.stderr.write
+        )
+        if outcome.summary.unmeasured > 0 {
+            throw .exit(code: 2)
+        }
+        if policy.fails(for: outcome.findings) {
+            throw .exit(code: Command.Exit.failure.code)
+        }
+    }
+
+    fileprivate func resolveConfiguration(
+        consumerRoot: File_System::File.Path
+    ) throws(Command.Error) -> Lint.Configuration {
+        let manifestOverride: File_System::File.Path?
+        if let linter {
+            do throws(Path::Path.Error) {
+                manifestOverride = try .init(linter)
+            } catch {
+                Lint.CLI.writeError("[swift-linter] error: invalid manifest path: \(error)\n")
+                throw .exit(code: Command.Exit.usage.code)
+            }
+        } else {
+            manifestOverride = nil
+        }
+        do throws(Lint.Driver.Error) {
+            return try Lint.Driver.configuration(
+                at: consumerRoot,
+                manifestOverride: manifestOverride
+            )
+        } catch {
+            Lint.CLI.writeError("[swift-linter] error: manifest resolution failed: \(error)\n")
+            throw .exit(code: Command.Exit.failure.code)
+        }
+    }
+
+    func emit(_ findings: [Lint.Finding]) {
+
+        format.emit(findings: findings, to: Terminal.Stream.stdout.write)
+    }
+}
