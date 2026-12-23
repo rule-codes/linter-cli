@@ -1,7 +1,7 @@
 import Environment
 import JSON
+import Lint_Reporter
 import Linter
-import Linter_Reporter_Text
 import Process
 import Testing
 

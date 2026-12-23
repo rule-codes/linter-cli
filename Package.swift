@@ -20,6 +20,7 @@ let package = Package(
         .package(url: "https://github.com/rule-codes/file-system", branch: "main"),
         .package(url: "https://github.com/rule-codes/json", branch: "main"),
         .package(url: "https://github.com/rule-codes/kernel", branch: "main"),
+        .package(url: "https://github.com/rule-codes/lint", branch: "main", traits: ["Reporter"]),
         .package(url: "https://github.com/rule-codes/linter", branch: "main"),
         .package(url: "https://github.com/rule-codes/microsoft-windows-32", branch: "main", traits: ["Terminal", "Directory"]),
         .package(url: "https://github.com/rule-codes/process", branch: "main"),
@@ -34,9 +35,7 @@ let package = Package(
                 .product(name: "File System", package: "file-system"),
                 .product(name: "Kernel", package: "kernel"),
                 .product(name: "Linter", package: "linter"),
-                .product(name: "Linter Reporter SARIF", package: "linter"),
-                .product(name: "Linter Reporter Structured", package: "linter"),
-                .product(name: "Linter Reporter Text", package: "linter"),
+                .product(name: "Lint Reporter", package: "lint"),
                 .product(name: "Terminal", package: "terminal"),
                 .product(
                     name: "Microsoft Windows 32 Kernel Directory",
@@ -73,7 +72,7 @@ let package = Package(
                 .product(name: "Environment", package: "environment"),
                 .product(name: "JSON", package: "json"),
                 .product(name: "Linter", package: "linter"),
-                .product(name: "Linter Reporter Text", package: "linter"),
+                .product(name: "Lint Reporter", package: "lint"),
                 .product(name: "Process", package: "process"),
             ]
         ),

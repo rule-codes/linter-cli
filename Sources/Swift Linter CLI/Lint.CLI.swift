@@ -2,10 +2,8 @@ import Command
 import Environment
 import File_System
 import Kernel
+import Lint_Reporter
 import Linter
-import Linter_Reporter_SARIF
-import Linter_Reporter_Structured
-import Linter_Reporter_Text
 import Terminal
 
 #if os(Windows)
