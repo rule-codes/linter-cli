@@ -59,7 +59,8 @@ let package = Package(
         .executableTarget(
             name: "swift-linter-cli-exit-fixture",
             dependencies: [
-                .product(name: "Process", package: "process")
+                .product(name: "Process", package: "process"),
+                .product(name: "Process Current", package: "process")
             ],
             path: "Tests/Fixtures/exit-status-executable"
         ),
